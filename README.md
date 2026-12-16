@@ -1,5 +1,7 @@
 # Player
 
+![Player on the Omarchy bar: the slice visualizer and the playing song name](assets/cover.png)
+
 An [Omarchy](https://omarchy.org/) shell plugin for the [cliamp](https://github.com/bjarneo/cliamp) music player, and for media playing in your browser.
 
 - **Bar**: a deck of slanted, slice-shaped visualizer bars that glow with the music. Hover it and the name of what is playing slides open beside it.
