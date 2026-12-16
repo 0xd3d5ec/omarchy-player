@@ -1,0 +1,27 @@
+{
+  "tooltip.open": "Show cliamp card",
+  "tooltip.launch": "cliamp is not running — click for the player",
+  "tooltip.prev": "Previous",
+  "tooltip.toggle": "Play / pause",
+  "tooltip.next": "Next",
+  "card.notRunning": "cliamp is not running",
+  "card.launch": "Start in background",
+  "card.nothing": "Nothing playing",
+  "card.paused": "Paused",
+  "card.stopped": "Stopped",
+  "card.live": "Live",
+  "card.shuffle": "Shuffle",
+  "card.repeat": "Repeat",
+  "card.stop": "Stop",
+  "card.queue": "Queue",
+  "card.position": "%1 of %2",
+  "card.tracks": {
+    "one": "%1 track",
+    "other": "%1 tracks"
+  },
+  "card.source": "Source",
+  "card.loading": "Loading playlists…",
+  "card.noPlaylists": "No playlists",
+  "card.browser": "Browser",
+  "tooltip.skip": "Scroll to skip: down next, up previous"
+}

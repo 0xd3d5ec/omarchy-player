@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "mavrick.cliamp",
+  "name": "Player",
+  "version": "1.2.0",
+  "author": "mavrick",
+  "description": "Cliamp player in the bar: visualizer, transport controls, source picker and queue",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Player",
+    "description": "Visualizer and transport controls for cliamp",
+    "category": "Media",
+    "allowMultiple": false,
+    "defaultSection": "center"
+  }
+}
