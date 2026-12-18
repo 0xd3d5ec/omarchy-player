@@ -48,14 +48,52 @@ BarWidget {
   readonly property bool hasTrack: connected && title !== ""
 
   // ---- visualizer ------------------------------------------------------
-  readonly property int bandCount: Math.max(4, Math.min(24, Number(root.setting("bands", 10))))
-  readonly property int fps: Math.max(5, Math.min(60, Number(root.setting("fps", 30))))
+  // ---- options ---------------------------------------------------------
+  // Every option lives in this widget's shell.json entry (`omarchy bar set
+  // mavrick.cliamp <key> <value>`), and the card's settings page writes them
+  // the same way. A choice made there shows at once: it is held here until
+  // shell.json reloads with it.
+  property var optOverrides: ({})
+  function opt(name, fallback) {
+    if (optOverrides[name] !== undefined) return optOverrides[name]
+    return root.setting(name, fallback)
+  }
+  function setOpt(name, value) {
+    var o = Object.assign({}, optOverrides)
+    o[name] = value
+    optOverrides = o
+    Quickshell.execDetached(["omarchy-bar", "set", "mavrick.cliamp", name, JSON.stringify(value), "--json"])
+  }
+  onSettingsChanged: {
+    var o = {}, dropped = false
+    for (var k in optOverrides) {
+      if (root.setting(k, undefined) !== optOverrides[k]) o[k] = optOverrides[k]
+      else dropped = true
+    }
+    if (dropped) optOverrides = o
+  }
+  // "slices": the deck of slices; "single": one slice that fills with the sound.
+  // "slices": the deck; "single": one slice lit by a glowing arc; "split":
+  // one solid slice in three pieces whose top and bottom flash with the sound.
+  readonly property string visStyle: {
+    var v = String(opt("visualizer", "slices"))
+    return v === "single" || v === "split" ? v : "slices"
+  }
+  // "hover": the name slides open on hover; "always": always shown; "hidden".
+  readonly property string nameMode: {
+    var m = String(opt("trackName", "hover"))
+    return m === "always" || m === "hidden" ? m : "hover"
+  }
+  readonly property bool browserVis: opt("browserVisualizer", true) !== false
+
+  readonly property int bandCount: Math.max(4, Math.min(24, Number(root.opt("bands", 10))))
+  readonly property int fps: Math.max(5, Math.min(60, Number(root.opt("fps", 30))))
   property var bands: []
   readonly property bool onScreen: visible && !!bar && !bar.barHidden && !underFullscreen && !bar.sessionLocked
   // The visualizer follows what the bar follows: the browser's own audio
   // (browser-vis.py taps just its PipeWire stream) while a browser is the
   // target and playing, cliamp otherwise.
-  readonly property bool visFromBrowser: browserTarget !== null && browserTarget.isPlaying && browserToken !== ""
+  readonly property bool visFromBrowser: browserVis && browserTarget !== null && browserTarget.isPlaying && browserToken !== ""
   readonly property bool visPlaying: playing || visFromBrowser
   readonly property bool visualizing: visPlaying && onScreen && !bar.vertical
   // A plain lowercase word naming the browser ("brave", "firefox"), matched
@@ -97,6 +135,15 @@ BarWidget {
   readonly property bool opened: popupOpen
   function open() { popupOpen = true }
   function close() { popupOpen = false }
+  // Opens the card at its settings page, on the focused monitor's bar.
+  function showSettings() {
+    var mon = Hyprland.focusedMonitor
+    if (mon && root.barScreen && root.barScreen.name !== mon.name) return
+    popupOpen = true
+    settingsOpen = true
+  }
+  // The card's settings page; it closes with the card.
+  property bool settingsOpen: false
   function toggle() { popupOpen = !popupOpen }
 
   function providerName(key) {
@@ -125,7 +172,40 @@ BarWidget {
     playlistsTimeout.restart()
   }
 
+  // The Local source also offers the Music folder itself, so local files
+  // play without saving a playlist first (or opening cliamp's own UI).
+  readonly property string musicDir: {
+    var d = String(Quickshell.env("XDG_MUSIC_DIR") || "")
+    if (d.indexOf("/") !== 0) d = String(Quickshell.env("HOME") || "") + "/Music"
+    return d
+  }
+  function loadFolder(dir) {
+    folderClear.dir = dir
+    folderClear.running = true
+  }
+  Process {
+    id: folderClear
+    property string dir: ""
+    command: ["cliamp", "remote", "call", "queue.clear"]
+    onExited: if (dir !== "") {
+      folderAdd.command = ["cliamp", "remote", "call", "queue.add",
+        "--params", JSON.stringify({ paths: [dir], play: true })]
+      folderAdd.running = true
+    }
+  }
+  Process { id: folderAdd }
+
   function loadPlaylist(key, item) {
+    if (item.folder) {
+      loadFolder(item.id)
+      activeSource = key
+      activePlaylist = item.name
+      sourceFromWidget = true
+      loadStamp = Date.now()
+      browseProvider = ""
+      queueOpen = true
+      return
+    }
     Quickshell.execDetached(["cliamp", "remote", "call", "queue.load",
       "--params", JSON.stringify({ provider: key, playlist: item.id })])
     activeSource = key
@@ -156,16 +236,106 @@ BarWidget {
     Quickshell.execDetached(["cliamp"].concat(args))
   }
 
-  // cliamp runs headless (--daemon): no terminal window, music plays in
-  // the background and the widget talks to it over its IPC socket.
+  // cliamp runs in the background with no window (in a hidden tmux
+  // session, see cliamp-session); the widget talks to it over its IPC socket.
   property bool starting: false
-  function launch() {
+  property bool pendingLaunch: false
+  // Play starts cliamp playing; the power button starts it quietly.
+  property bool launchPlays: true
+  function launch(play) {
     if (root.connected || root.starting) return
+    launchPlays = play !== false
     root.starting = true
+    root.pendingLaunch = true
     startGuard.restart()
-    Quickshell.execDetached(["cliamp", "--daemon", "--auto-play"])
+    // Only start one if no cliamp player runs at all (see the scan below).
+    if (!procScan.running) procScan.running = true
   }
-  onConnectedChanged: if (connected) starting = false
+  onConnectedChanged: {
+    if (connected) {
+      starting = false
+      // The card may have opened before cliamp was up (play starts it), so
+      // the sources and queue it asked for then came back empty.
+      refreshProviders()
+      if (popupOpen && queueOpen) refreshQueue()
+    }
+    if (!procScan.running) procScan.running = true
+  }
+  // A freshly started cliamp can answer before its sources are ready; ask
+  // again while the card shows and none have arrived.
+  Timer {
+    interval: 1500
+    repeat: true
+    running: root.connected && root.popupOpen && root.providers.length === 0
+    onTriggered: root.refreshProviders()
+  }
+
+  // ---- one player only ---------------------------------------------------
+  // cliamp's terminal UI cannot attach to a headless cliamp: each is a full
+  // player, and only the first one started owns the control socket. The
+  // scan finds cliamp players (not the short-lived subcommands) so that the
+  // widget never starts a second one.
+  readonly property var cliampCommands: ["help", "h", "remote", "visstream", "open", "protocol", "provider",
+    "favorite", "fav", "rate", "save", "lyrics", "playlist", "history", "play", "pause", "toggle", "stop",
+    "next", "prev", "seek", "status", "quit", "queue", "playnext", "load", "volume", "mute", "speed",
+    "shuffle", "repeat", "mono", "eq", "device", "theme", "vis", "sleep", "setup", "plugins", "upgrade",
+    "spotify", "search", "search-sc"]
+  property int daemonPlayers: 0
+  property int terminalPlayers: 0
+  readonly property bool terminalRunning: terminalPlayers > 0
+
+  function applyScan(out) {
+    var daemons = 0, terminals = 0
+    var lines = String(out || "").split("\n")
+    for (var i = 0; i < lines.length && i < 200; i++) {
+      var tok = lines[i].trim().split(/\s+/)
+      if (tok.length < 2) continue
+      // A finished subcommand not yet reaped shows as "[cliamp] <defunct>".
+      if (lines[i].indexOf("<defunct>") !== -1 || tok[1].charAt(0) === "[") continue
+      var args = tok.slice(2)
+      var first = ""
+      for (var j = 0; j < args.length; j++) if (args[j].charAt(0) !== "-") { first = args[j]; break }
+      if (first !== "" && cliampCommands.indexOf(first) !== -1) continue
+      if (args.indexOf("--daemon") !== -1 || args.indexOf("-d") !== -1) daemons++
+      else terminals++
+    }
+    daemonPlayers = daemons
+    terminalPlayers = terminals
+  }
+
+  // The background cliamp is cliamp's own terminal UI kept in a hidden
+  // tmux session (cliamp-session, in this folder). Opening cliamp attaches
+  // a window to that same player, so there is only ever one.
+  readonly property string sessionScript: decodeURIComponent(String(Qt.resolvedUrl("cliamp-session")).replace(/^file:\/\//, ""))
+  function openUi() {
+    Quickshell.execDetached(["omarchy-launch-or-focus-tui", "--app-id=org.omarchy.cliamp", sessionScript, "open"])
+  }
+
+  function afterScan() {
+    if (pendingLaunch) {
+      pendingLaunch = false
+      if (daemonPlayers + terminalPlayers === 0) Quickshell.execDetached(launchPlays ? [sessionScript, "start", "--auto-play"] : [sessionScript, "start"])
+      else starting = false
+    }
+  }
+
+  Process {
+    id: procScan
+    command: ["pgrep", "-a", "-x", "cliamp"]
+    stdout: StdioCollector { onStreamFinished: root.applyScan(text) }
+    // pgrep exits 1 with no output when no cliamp runs; the collector may
+    // then report nothing, so clear the counts here.
+    onExited: function(code) { if (code !== 0) root.applyScan(""); root.afterScan() }
+  }
+  // Cheap check (one pgrep), only while it matters: cliamp is connected
+  // (a terminal one may appear) or the card is open (to explain the state).
+  Timer {
+    interval: 4000
+    repeat: true
+    running: root.connected || root.popupOpen
+    triggeredOnStart: true
+    onTriggered: if (!procScan.running) procScan.running = true
+  }
   Timer { id: startGuard; interval: 5000; onTriggered: root.starting = false }
 
   function applyState(d) {
@@ -199,6 +369,18 @@ BarWidget {
       if (queueOpen && popupOpen) refreshQueue()
     }
     if (!sourceFromWidget) activeSource = inferSource(trackPath)
+    // cliamp names the queue's source: "provider:Playlist" or a playlist name.
+    var src = clean(q.source, 200)
+    if (src !== "") {
+      var m = src.match(/^([A-Za-z0-9_.-]+):(.+)$/)
+      if (m && providerKnown(m[1])) { activeSource = m[1]; activePlaylist = m[2] }
+      else activePlaylist = src
+    }
+  }
+
+  function providerKnown(key) {
+    for (var i = 0; i < providers.length; i++) if (providers[i].key === key) return true
+    return key === "local" || key === "cliamp" || key === "radio" || key === "podcast"
   }
 
   function refreshQueue() {
@@ -276,6 +458,55 @@ BarWidget {
     foreground: primary || lit ? root.accent1 : Commons.Color.popups.text
     bordered: primary
     selected: lit
+  }
+
+  // A settings row: a caption over its control.
+  component Setting: Column {
+    property string label: ""
+    default property alias control: holder.data
+    width: parent ? parent.width : 0
+    spacing: Style.space(6)
+    Text {
+      textFormat: Text.PlainText
+      text: parent.label
+      color: Qt.darker(Commons.Color.popups.text, 1.25)
+      font.family: Style.font.family
+      font.pixelSize: Style.font.caption
+      font.bold: true
+    }
+    Item {
+      id: holder
+      width: parent.width
+      height: childrenRect.height
+    }
+  }
+
+  // Pick one of a few: equal-width chips spanning the row.
+  component Choice: RowLayout {
+    id: choice
+    property var options: []
+    property string value: ""
+    signal picked(string value)
+    width: parent ? parent.width : 0
+    spacing: Style.space(6)
+    LayoutMirroring.enabled: false
+    Repeater {
+      model: choice.options
+      Button {
+        required property var modelData
+        readonly property string optValue: typeof modelData === "object" ? String(modelData.value) : String(modelData)
+        text: typeof modelData === "object" ? String(modelData.label) : String(modelData)
+        Layout.fillWidth: true
+        Layout.preferredWidth: 1
+        horizontalPadding: Style.space(4)
+        foreground: optValue === choice.value ? root.accent1 : Commons.Color.popups.text
+        accent: root.accent1
+        fontSize: Style.font.bodySmall
+        bordered: true
+        selected: optValue === choice.value
+        onClicked: if (optValue !== choice.value) choice.picked(optValue)
+      }
+    }
   }
 
   // One line of text that, when too long, slides right to left to show its
@@ -514,6 +745,8 @@ BarWidget {
             count: Math.max(-1, Math.round(root.num(it.track_count, -1)))
           })
         }
+        if (root.browseProvider === "local" && root.musicDir.length > 1)
+          out.unshift({ id: root.musicDir, name: strings.t("card.musicFolder"), count: -1, folder: true })
         root.playlists = out
       }
     }
@@ -542,6 +775,7 @@ BarWidget {
       if (queueOpen) refreshQueue()
     } else {
       browseProvider = ""
+      settingsOpen = false
     }
   }
   onQueueOpenChanged: if (queueOpen && popupOpen) refreshQueue()
@@ -597,7 +831,7 @@ BarWidget {
   readonly property string targetTitle: browserTarget ? clean(browserTarget.trackTitle, 300) : title
   readonly property string targetArtist: browserTarget ? clean(browserTarget.trackArtist, 120) : artist
   // Longest the name may grow on the bar before it scrolls (setting).
-  readonly property real titleMaxWidth: Style.space(Math.max(60, Math.min(600, Number(root.setting("titleWidth", 130)))))
+  readonly property real titleMaxWidth: Style.space(Math.max(60, Math.min(600, Number(root.opt("titleWidth", 130)))))
 
   function browserLabel(p) {
     var name = clean(p.identity || p.desktopEntry || "", 40)
@@ -642,6 +876,8 @@ BarWidget {
     function repeat(): void { root.cliamp(["repeat"]) }
     function start(): void { root.launch() }
     function quit(): void { if (root.connected) root.cliamp(["quit"]) }
+    function open(): void { root.openUi() }
+    function settings(): void { root.broadcast("showSettings") }
   }
 
   // ---- bar layout ------------------------------------------------------
@@ -649,7 +885,7 @@ BarWidget {
   // of what plays open beside it; leaving closes it again after a short
   // delay, so it does not flicker when the pointer crosses a gap.
   property bool controlsShown: false
-  readonly property bool nameOut: controlsShown
+  readonly property bool nameOut: nameMode === "always" || (nameMode === "hover" && controlsShown)
   HoverHandler {
     id: widgetHover
     onHoveredChanged: {
@@ -706,8 +942,21 @@ BarWidget {
       function edgeLeft(y) { return skew * (1 - y / sliceH) + inL }
       function edgeRight(y) { return sliceW - skew * y / sliceH - inL }
       readonly property real deckW: (root.bandCount - 1) * step + sliceW
+      // The single slice is a little wider than a deck slice, for room
+      // inside it; the same lean.
+      readonly property bool single: root.visStyle !== "slices"
+      // Same proportions as a deck slice, like the bar's other icons.
+      readonly property real soloW: sliceW
+      // Shorter than a deck slice, to sit level with the bar's icons. Its
+      // height is built from whole pixels so Split's three pieces come out
+      // exactly equal: three pieces and two gaps.
+      readonly property real soloGap: Math.max(1, Style.space(1.5))
+      readonly property real soloPiece: Math.max(2, Math.round((sliceH - 4 - 2 * soloGap) / 3))
+      readonly property real soloH: 3 * soloPiece + 2 * soloGap
+      // The deck's lean, scaled to this height, in whole pixels.
+      readonly property real soloSkew: Math.round(soloH * skew / sliceH)
       width: !root.vertical
-        ? deckW + Style.space(12)
+        ? (single ? soloW : deckW) + Style.space(12)
         : idleGlyph.implicitWidth + Style.space(12)
       height: root.barSize
 
@@ -715,7 +964,7 @@ BarWidget {
         id: barsRow
         // Always drawn on a horizontal bar: stopped, between sources or with
         // cliamp closed, the deck rests dim instead of being swapped out.
-        visible: !root.vertical
+        visible: !root.vertical && !vis.single
         // Centred, rounded to whole pixels.
         x: Math.round((vis.width - width) / 2)
         y: Math.round((vis.height - height) / 2)
@@ -791,9 +1040,190 @@ BarWidget {
         }
       }
 
+      // The single slice: one slanted slice like the deck's, lit from inside
+      // by a soft glowing arc, like a horizon seen from orbit. The arc rises
+      // and falls with the sound and drifts slowly side to side; above it
+      // the glow fades out, below it a faint haze. The outline lights at a peak.
+      Item {
+        id: solo
+        visible: !root.vertical && vis.single
+        x: Math.round((vis.width - width) / 2)
+        y: Math.round((vis.height - height) / 2)
+        width: vis.soloW
+        height: vis.soloH
+        readonly property real skew: vis.soloSkew
+        readonly property color glowColor: root.bar ? root.bar.barForeground : Commons.Color.foreground
+        readonly property real peak: {
+          var b = root.bands, m = 0
+          if (!b) return 0
+          for (var i = 0; i < b.length; i++) m = Math.max(m, b[i])
+          return m
+        }
+        // Loudness: mostly the loudest band, some of the average, so the arc
+        // follows the beat without jittering on a single band.
+        readonly property real energy: {
+          var b = root.bands
+          if (!root.visPlaying || !b || b.length === 0) return 0
+          var sum = 0
+          for (var i = 0; i < b.length; i++) sum += b[i]
+          return Math.min(1, 0.65 * peak + 0.35 * sum / b.length)
+        }
+        property real level: energy
+        Behavior on level {
+          NumberAnimation { duration: Style.duration(Math.round(2000 / root.fps)); easing.type: Easing.Linear }
+        }
+        function edgeLeft(y) { return skew * (1 - y / height) + vis.inL }
+        function edgeRight(y) { return width - skew * y / height - vis.inL }
+
+        // The arc is the rim of a large circle below the slice. Its top sits
+        // at `surface`; the circle's centre drifts sideways, tilting the arc.
+        readonly property real surface: height * (0.92 - 0.82 * level)
+        readonly property real bend: width * 1.6           // centre this far below the floor
+        readonly property real cy: height + bend
+        readonly property real radius: cy - surface
+        readonly property real halo: Math.max(3, height * 0.3)
+        readonly property real outer: radius + halo
+        readonly property real rim: Math.max(1.5, height * 0.08)
+        property real drift: 0.5
+        SequentialAnimation on drift {
+          running: root.visualizing && root.visStyle === "single"
+          loops: Animation.Infinite
+          NumberAnimation { from: 0.5; to: 1.4; duration: 3200; easing.type: Easing.InOutSine }
+          NumberAnimation { from: 1.4; to: -0.4; duration: 6400; easing.type: Easing.InOutSine }
+          NumberAnimation { from: -0.4; to: 0.5; duration: 3200; easing.type: Easing.InOutSine }
+        }
+        readonly property real cx: width * drift
+
+        // A dim fill of the whole slice, so it reads as a slice at rest.
+        Shape {
+          visible: root.visStyle === "single"
+          anchors.fill: parent
+          antialiasing: true
+          preferredRendererType: Shape.CurveRenderer
+          opacity: 0.10
+          ShapePath {
+            strokeColor: "transparent"
+            fillColor: solo.glowColor
+            startX: solo.skew; startY: 0
+            PathLine { x: solo.width; y: 0 }
+            PathLine { x: solo.width - solo.skew; y: solo.height }
+            PathLine { x: 0; y: solo.height }
+            PathLine { x: solo.skew; y: 0 }
+          }
+        }
+
+        // The glow, filling the slice's own shape so it never spills out.
+        Shape {
+          anchors.fill: parent
+          antialiasing: true
+          preferredRendererType: Shape.CurveRenderer
+          visible: root.visPlaying && root.visStyle === "single"
+          opacity: Math.min(1, 0.35 + 0.9 * solo.level)
+          ShapePath {
+            strokeColor: "transparent"
+            fillGradient: RadialGradient {
+              centerX: solo.cx; centerY: solo.cy; centerRadius: solo.outer
+              focalX: solo.cx; focalY: solo.cy; focalRadius: 0
+              GradientStop { position: 0.0; color: Qt.rgba(solo.glowColor.r, solo.glowColor.g, solo.glowColor.b, 0.10) }
+              GradientStop { position: Math.max(0, (solo.radius - solo.rim * 4) / solo.outer); color: Qt.rgba(solo.glowColor.r, solo.glowColor.g, solo.glowColor.b, 0.22) }
+              GradientStop { position: Math.max(0, (solo.radius - solo.rim) / solo.outer); color: Qt.rgba(solo.glowColor.r, solo.glowColor.g, solo.glowColor.b, 0.6) }
+              GradientStop { position: solo.radius / solo.outer; color: Qt.rgba(solo.glowColor.r, solo.glowColor.g, solo.glowColor.b, 1.0) }
+              GradientStop { position: Math.min(1, (solo.radius + solo.halo * 0.35) / solo.outer); color: Qt.rgba(solo.glowColor.r, solo.glowColor.g, solo.glowColor.b, 0.3) }
+              GradientStop { position: 1.0; color: Qt.rgba(solo.glowColor.r, solo.glowColor.g, solo.glowColor.b, 0) }
+            }
+            startX: solo.skew; startY: 0
+            PathLine { x: solo.width; y: 0 }
+            PathLine { x: solo.width - solo.skew; y: solo.height }
+            PathLine { x: 0; y: solo.height }
+            PathLine { x: solo.skew; y: 0 }
+          }
+        }
+
+        Shape {
+          visible: root.visStyle === "single"
+          anchors.fill: parent
+          antialiasing: true
+          preferredRendererType: Shape.CurveRenderer
+          ShapePath {
+            fillColor: "transparent"
+            strokeColor: solo.peak > 0.72 && root.visPlaying
+              ? Commons.Color.imagePicker.selectedBorder
+              : Commons.Color.imagePicker.unselectedBorder
+            strokeWidth: 1
+            joinStyle: ShapePath.MiterJoin
+            startX: solo.edgeLeft(vis.inL); startY: vis.inL
+            PathLine { x: solo.edgeRight(vis.inL); y: vis.inL }
+            PathLine { x: solo.edgeRight(solo.height - vis.inL); y: solo.height - vis.inL }
+            PathLine { x: solo.edgeLeft(solo.height - vis.inL); y: solo.height - vis.inL }
+            PathLine { x: solo.edgeLeft(vis.inL); y: vis.inL }
+          }
+        }
+
+        // Split: the slice cut across into top, middle and bottom, solid in
+        // the bar's text colour. While sound plays the top (treble) and the
+        // bottom (bass) flash to the theme accent on their beats; when the
+        // sound stops they settle back to solid.
+        Item {
+          id: split
+          visible: root.visStyle === "split"
+          anchors.fill: parent
+          // Whole-pixel pieces of equal height (see vis.soloH): every
+          // horizontal edge lands on a pixel boundary, and the three pieces
+          // share one pair of slanted edges, so their sides line up.
+          readonly property real gap: vis.soloGap
+          readonly property real piece: vis.soloPiece
+          readonly property real midH: piece
+          readonly property color solid: solo.glowColor
+          readonly property color accent: Commons.Color.accent
+          function bandLevel(from, to) {
+            var b = root.bands
+            if (!root.visPlaying || !b || b.length === 0) return 0
+            var n = b.length, m = 0
+            for (var i = Math.floor(from * n); i < Math.max(Math.floor(from * n) + 1, Math.floor(to * n)) && i < n; i++) m = Math.max(m, b[i])
+            return m
+          }
+          // How far each piece is lit: a beat over the threshold lights it.
+          function lit(level) { return Math.max(0, Math.min(1, (level - 0.3) / 0.35)) }
+          function mix(t) {
+            return Qt.rgba(solid.r + (accent.r - solid.r) * t, solid.g + (accent.g - solid.g) * t,
+                           solid.b + (accent.b - solid.b) * t, 1)
+          }
+          property real topLit: lit(bandLevel(0.55, 1))
+          property real bottomLit: lit(bandLevel(0, 0.3))
+          Behavior on topLit { NumberAnimation { duration: Style.duration(90); easing.type: Easing.OutCubic } }
+          Behavior on bottomLit { NumberAnimation { duration: Style.duration(90); easing.type: Easing.OutCubic } }
+
+          Repeater {
+            model: 3
+            Shape {
+              id: pc
+              required property int index
+              readonly property real y0: index === 0 ? 0 : index === 1 ? split.piece + split.gap : split.piece + split.midH + 2 * split.gap
+              readonly property real y1: index === 0 ? split.piece : index === 1 ? y0 + split.midH : solo.height
+              function lx(y) { return solo.skew * (1 - y / solo.height) }
+              function rx(y) { return solo.width - solo.skew * y / solo.height }
+              anchors.fill: parent
+              antialiasing: true
+              preferredRendererType: Shape.CurveRenderer
+              ShapePath {
+                strokeColor: "transparent"
+                fillColor: pc.index === 0 ? split.mix(split.topLit)
+                  : pc.index === 2 ? split.mix(split.bottomLit)
+                  : split.solid
+                startX: pc.lx(pc.y0); startY: pc.y0
+                PathLine { x: pc.rx(pc.y0); y: pc.y0 }
+                PathLine { x: pc.rx(pc.y1); y: pc.y1 }
+                PathLine { x: pc.lx(pc.y1); y: pc.y1 }
+                PathLine { x: pc.lx(pc.y0); y: pc.y0 }
+              }
+            }
+          }
+        }
+      }
+
       Text {
         id: idleGlyph
-        visible: !barsRow.visible
+        visible: root.vertical
         anchors.centerIn: parent
         textFormat: Text.PlainText
         text: "\u{F075A}"
@@ -953,6 +1383,199 @@ BarWidget {
       id: column
       width: parent.width
       spacing: Style.space(10)
+
+      // Header: the player's mark, name and state, and its three actions:
+      // open cliamp, settings, and start or quit cliamp.
+      Item {
+        id: header
+        width: parent.width
+        height: Math.max(headMark.height, headActions.implicitHeight)
+
+        BorderSurface {
+          id: headMark
+          width: Style.space(38)
+          height: Style.space(38)
+          anchors.left: parent.left
+          anchors.verticalCenter: parent.verticalCenter
+          radius: Style.cornerRadius
+          color: Style.normalFillFor(Commons.Color.popups.text, root.accent1)
+          borderSpec: Border.controlSpec("normal", Commons.Color.popups.text, root.accent1)
+          Text {
+            anchors.centerIn: parent
+            textFormat: Text.PlainText
+            text: "\u{F075A}"
+            color: root.accent1
+            font.family: Style.font.family
+            font.pixelSize: Style.font.iconLarge
+          }
+        }
+
+        Column {
+          anchors.left: headMark.right
+          anchors.leftMargin: Style.space(10)
+          anchors.right: headActions.left
+          anchors.rightMargin: Style.space(8)
+          anchors.verticalCenter: parent.verticalCenter
+          spacing: Style.space(1)
+
+          Row {
+            spacing: Style.space(8)
+            Text {
+              textFormat: Text.PlainText
+              text: root.settingsOpen ? strings.t("settings.title") : strings.t("card.title")
+              color: Commons.Color.popups.text
+              font.family: Style.font.family
+              font.pixelSize: Style.font.subtitle
+              font.bold: true
+            }
+            // State dot: accent while playing, dim otherwise.
+            Rectangle {
+              anchors.verticalCenter: parent.verticalCenter
+              width: Style.space(7)
+              height: width
+              radius: width / 2
+              color: root.playing ? root.accent1
+                : Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.3)
+            }
+          }
+          Text {
+            width: parent.width
+            elide: Text.ElideRight
+            textFormat: Text.PlainText
+            text: root.starting ? strings.t("card.starting")
+              : !root.connected ? strings.t(root.terminalRunning ? "card.outside" : "card.notRunning")
+              : root.playerState === "playing" ? strings.t("card.playing")
+              : root.playerState === "paused" ? strings.t("card.paused")
+              : strings.t("card.stopped")
+            color: Qt.darker(Commons.Color.popups.text, 1.4)
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+          }
+        }
+
+        Row {
+          id: headActions
+          anchors.right: parent.right
+          anchors.verticalCenter: parent.verticalCenter
+          spacing: Style.space(2)
+
+          Button {
+            iconText: "\u{F018D}"
+            tooltipText: strings.t("tooltip.openCliamp")
+            foreground: Commons.Color.popups.text
+            accent: root.accent1
+            // Not while a cliamp outside the Player holds the music.
+            visible: root.connected || !root.terminalRunning
+            onClicked: { root.close(); root.openUi() }
+          }
+          Button {
+            iconText: "\u{F0493}"
+            tooltipText: strings.t(root.settingsOpen ? "tooltip.settingsBack" : "tooltip.settings")
+            foreground: root.settingsOpen ? root.accent1 : Commons.Color.popups.text
+            accent: root.accent1
+            selected: root.settingsOpen
+            onClicked: root.settingsOpen = !root.settingsOpen
+          }
+          Button {
+            iconText: "\u{F0425}"
+            tooltipText: strings.t(root.connected ? "tooltip.quit" : "tooltip.start")
+            foreground: Commons.Color.popups.text
+            accent: root.accent1
+            enabled: root.connected || (!root.starting && !root.terminalRunning)
+            opacity: enabled ? 1 : 0.4
+            onClicked: root.connected ? root.cliamp(["quit"]) : root.launch(false)
+          }
+        }
+      }
+
+      PanelSeparator {
+        foreground: Commons.Color.popups.text
+      }
+
+      // ---- settings page ------------------------------------------------
+      Column {
+        id: settingsPage
+        visible: root.settingsOpen
+        width: parent.width
+        spacing: Style.space(12)
+
+        Setting {
+          label: strings.t("settings.visualizer")
+          Choice {
+            value: root.visStyle
+            options: [
+              { value: "slices", label: strings.t("settings.vis.slices") },
+              { value: "single", label: strings.t("settings.vis.single") },
+              { value: "split", label: strings.t("settings.vis.split") }
+            ]
+            onPicked: function(v) { root.setOpt("visualizer", v) }
+          }
+        }
+        Setting {
+          visible: root.visStyle === "slices"
+          label: strings.t("settings.bands")
+          Choice {
+            value: String(root.bandCount)
+            options: ["6", "8", "10", "12", "16"]
+            onPicked: function(v) { root.setOpt("bands", Number(v)) }
+          }
+        }
+        Setting {
+          label: strings.t("settings.trackName")
+          Choice {
+            value: root.nameMode
+            options: [
+              { value: "hover", label: strings.t("settings.name.hover") },
+              { value: "always", label: strings.t("settings.name.always") },
+              { value: "hidden", label: strings.t("settings.name.hidden") }
+            ]
+            onPicked: function(v) { root.setOpt("trackName", v) }
+          }
+        }
+        Setting {
+          visible: root.nameMode !== "hidden"
+          label: strings.t("settings.nameWidth")
+          Choice {
+            value: String(Math.round(Number(root.opt("titleWidth", 130))))
+            options: [
+              { value: "100", label: strings.t("settings.width.narrow") },
+              { value: "130", label: strings.t("settings.width.medium") },
+              { value: "170", label: strings.t("settings.width.wide") },
+              { value: "220", label: strings.t("settings.width.wider") }
+            ]
+            onPicked: function(v) { root.setOpt("titleWidth", Number(v)) }
+          }
+        }
+        Setting {
+          label: strings.t("settings.fps")
+          Choice {
+            value: String(root.fps)
+            options: [
+              { value: "20", label: strings.t("settings.fps.low") },
+              { value: "30", label: strings.t("settings.fps.normal") },
+              { value: "60", label: strings.t("settings.fps.smooth") }
+            ]
+            onPicked: function(v) { root.setOpt("fps", Number(v)) }
+          }
+        }
+        Toggle {
+          width: parent.width
+          label: strings.t("settings.browserVis")
+          description: strings.t("settings.browserVis.help")
+          checked: root.browserVis
+          foreground: Commons.Color.popups.text
+          accent: root.accent1
+          titleSize: Style.font.body
+          onClicked: root.setOpt("browserVisualizer", !root.browserVis)
+        }
+      }
+
+      // ---- player page --------------------------------------------------
+      Column {
+        id: mainPage
+        visible: !root.settingsOpen
+        width: parent.width
+        spacing: Style.space(10)
 
       // Browser media: only while a browser tab is playing or paused. The
       // tab's thumbnail covers the whole block, under a scrim for legibility.
@@ -1114,31 +1737,8 @@ BarWidget {
         }
       }
 
-      // Not running.
+      // Track. Shown with cliamp off too: play starts it.
       Column {
-        visible: !root.connected
-        width: parent.width
-        spacing: Style.space(8)
-        Text {
-          textFormat: Text.PlainText
-          text: strings.t("card.notRunning")
-          color: Commons.Color.popups.text
-          font.family: Style.font.family
-          font.pixelSize: Style.font.body
-        }
-        Button {
-          text: strings.t("card.launch")
-          iconText: "\u{F075A}"
-          foreground: Commons.Color.popups.text
-          bordered: true
-          enabled: !root.starting
-          onClicked: root.launch()
-        }
-      }
-
-      // Track.
-      Column {
-        visible: root.connected
         width: parent.width
         spacing: Style.space(3)
 
@@ -1207,9 +1807,10 @@ BarWidget {
 
       // Controls: equal-width buttons spanning the card, one line, so the
       // glyphs and the toggles' fills all line up with the card's edges.
+      // With cliamp off, play starts it in the background and plays; the
+      // others wait for it.
       RowLayout {
         id: controls
-        visible: root.connected
         width: parent.width
         spacing: Style.space(6)
         LayoutMirroring.enabled: false
@@ -1219,35 +1820,44 @@ BarWidget {
           iconText: root.shuffleOn ? "\u{F049D}" : "\u{F049E}"
           tooltipText: strings.t("card.shuffle")
           lit: root.shuffleOn
-          opacity: root.shuffleOn ? 1 : 0.55
+          opacity: !enabled ? 0.4 : root.shuffleOn ? 1 : 0.55
+          enabled: root.connected
           onClicked: root.cliamp(["shuffle", "toggle"])
         }
         Ctl {
           iconText: "\u{F04AE}"
           tooltipText: strings.t("tooltip.prev")
+          enabled: root.connected
+          opacity: enabled ? 1 : 0.4
           onClicked: root.cliamp(["prev"])
         }
         Ctl {
           primary: true
           iconText: root.playing ? "\u{F03E4}" : "\u{F040A}"
-          tooltipText: strings.t("tooltip.toggle")
-          onClicked: root.cliamp(["toggle"])
+          tooltipText: strings.t(root.connected ? "tooltip.toggle" : "tooltip.startPlay")
+          enabled: root.connected || (!root.starting && !root.terminalRunning)
+          onClicked: root.connected ? root.cliamp(["toggle"]) : root.launch()
         }
         Ctl {
           iconText: "\u{F04DB}"
           tooltipText: strings.t("card.stop")
+          enabled: root.connected
+          opacity: enabled ? 1 : 0.4
           onClicked: root.cliamp(["stop"])
         }
         Ctl {
           iconText: "\u{F04AD}"
           tooltipText: strings.t("tooltip.next")
+          enabled: root.connected
+          opacity: enabled ? 1 : 0.4
           onClicked: root.cliamp(["next"])
         }
         Ctl {
           iconText: root.repeatMode === "one" ? "\u{F0458}" : root.repeatMode === "all" ? "\u{F0456}" : "\u{F0457}"
           tooltipText: strings.t("card.repeat")
           lit: root.repeatMode !== "off"
-          opacity: root.repeatMode !== "off" ? 1 : 0.55
+          opacity: !enabled ? 0.4 : root.repeatMode !== "off" ? 1 : 0.55
+          enabled: root.connected
           onClicked: root.cliamp(["repeat"])
         }
       }
@@ -1376,7 +1986,7 @@ BarWidget {
           delegate: BorderSurface {
             id: prow
             required property var modelData
-            readonly property bool current: root.sourceFromWidget && root.browseProvider === root.activeSource
+            readonly property bool current: root.browseProvider === root.activeSource
               && modelData.name === root.activePlaylist
             width: playlistList.width
             height: playlistList.rowH
@@ -1406,7 +2016,7 @@ BarWidget {
               anchors.verticalCenter: parent.verticalCenter
               elide: Text.ElideRight
               textFormat: Text.PlainText
-              text: "\u{F0CB8}  " + prow.modelData.name
+              text: (prow.modelData.folder ? "\u{F024B}  " : "\u{F0CB8}  ") + prow.modelData.name
               color: Commons.Color.popups.text
               font.family: Style.font.family
               font.pixelSize: Style.font.bodySmall
@@ -1555,6 +2165,7 @@ BarWidget {
             onClicked: Quickshell.execDetached(["cliamp", "remote", "call", "queue.play", "index=" + qrow.modelData.index])
           }
         }
+      }
       }
     }
   }

@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# cliamp-session: keep exactly one cliamp, in a hidden tmux session.
+#
+# cliamp's terminal UI cannot attach to a headless cliamp, so instead the
+# background player *is* the terminal UI, running in a tmux session on its
+# own server (-L cliamp) that nobody sees. Opening cliamp attaches a window
+# to that same player: same queue, same song, same position. Closing the
+# window only detaches; the music keeps playing. Quitting cliamp (q) ends it.
+#
+#   cliamp-session start [cliamp options]   start it in the background if no cliamp runs
+#   cliamp-session open                     attach to it, starting it first if needed
+#   cliamp-session running                  exit 0 if the session exists
+
+set -u
+
+here=$(dirname -- "$(readlink -f -- "$0")")
+T=(tmux -L "${CLIAMP_TMUX_SERVER:-cliamp}" -f "$here/tmux-cliamp.conf")
+SESSION=cliamp
+
+has_session() { "${T[@]}" has-session -t "=$SESSION" 2>/dev/null; }
+
+# A cliamp player (not a short-lived subcommand like `cliamp status`)
+# running outside our session. Starting another would give two players.
+other_player() {
+  local pid args first a
+  local cmds=" help h remote visstream open protocol provider favorite fav rate save lyrics playlist history play pause toggle stop next prev seek status quit queue playnext load volume mute speed shuffle repeat mono eq device theme vis sleep setup plugins upgrade spotify search search-sc "
+  local ours=""
+  has_session && ours=$("${T[@]}" list-panes -s -t "=$SESSION" -F '#{pane_pid}' 2>/dev/null)
+  while read -r pid _ args; do
+    [[ -z $pid ]] && continue
+    first=""
+    for a in $args; do [[ $a == -* ]] && continue; first=$a; break; done
+    [[ -n $first && $cmds == *" $first "* ]] && continue
+    # Our own player runs as a child of the tmux pane.
+    if [[ -n $ours ]]; then
+      local ppid
+      ppid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
+      [[ " $ours " == *" $pid "* || " $ours " == *" $ppid "* ]] && continue
+    fi
+    return 0
+  done < <(pgrep -a -x cliamp)
+  return 1
+}
+
+start_session() {
+  # Size is only until a window attaches (window-size latest).
+  "${T[@]}" new-session -d -s "$SESSION" -x 160 -y 48 -- cliamp "$@"
+}
+
+case "${1:-}" in
+  start)
+    shift
+    has_session && exit 0
+    other_player && { echo "cliamp-session: a cliamp is already running outside the session" >&2; exit 1; }
+    start_session "$@"
+    ;;
+  open)
+    if ! has_session; then
+      if other_player; then
+        echo "cliamp is already running outside the Player session (started before it was set up)."
+        echo "Quit that one (press q in it, or run: cliamp quit), then open cliamp again."
+        read -rsn1 -p "Press any key to close." _
+        exit 1
+      fi
+      start_session
+    fi
+    exec "${T[@]}" attach-session -t "=$SESSION"
+    ;;
+  running)
+    has_session
+    ;;
+  *)
+    echo "usage: cliamp-session start [cliamp options] | open | running" >&2
+    exit 2
+    ;;
+esac

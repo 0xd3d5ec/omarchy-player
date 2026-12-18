@@ -11,4 +11,6 @@ o.bind("SUPER + ALT + B", "Player previous track", "omarchy-shell -q player prev
 o.bind("SUPER + ALT + X", "Player stop", "omarchy-shell -q player stop", { locked = true })
 o.bind("SUPER + ALT + Z", "Player shuffle on / off", "omarchy-shell -q player shuffle")
 o.bind("SUPER + ALT + O", "Player repeat mode", "omarchy-shell -q player repeat")
+-- Open cliamp attached to the Player's background session (the same player, not a second one).
+o.rebind("SUPER + SHIFT + ALT + M", "Music TUI", "omarchy-launch-or-focus-tui --app-id=org.omarchy.cliamp ~/.config/omarchy/plugins/mavrick.cliamp/cliamp-session open")
 -- Player (cliamp) shortcuts END
