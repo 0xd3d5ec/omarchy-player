@@ -1944,11 +1944,13 @@ BarWidget {
           width: parent.width
           elide: Text.ElideRight
           visible: root.soundVerb !== ""
-          text: root.soundVerb
-          color: root.playing ? root.accent1 : Qt.darker(Commons.Color.popups.text, 1.5)
+          // Styled like the Audio card's volume mood ("EASY LISTENING").
+          text: root.soundVerb.toUpperCase()
+          color: Qt.darker(Commons.Color.popups.text, 1.4)
           font.family: Style.font.family
           font.pixelSize: Style.font.caption
-          font.italic: true
+          font.bold: true
+          font.letterSpacing: 1.2
         }
         Text {
           textFormat: Text.PlainText
