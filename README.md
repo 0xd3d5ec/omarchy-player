@@ -46,7 +46,8 @@ The visualizer is always shown. Its slices move while cliamp or the browser the 
 Close it with **Esc**, by clicking anywhere outside it, or with `Super + Alt + M`. While the card is open it holds the keyboard (so Esc reaches it): typing goes nowhere until it closes, but your Super shortcuts still work.
 
 - **Browser** (top, only when needed): while a browser tab plays or pauses media (YouTube, Spotify Web, SoundCloud, any site), its title, channel or artist, thumbnail, progress (click to seek where the site allows) and previous / play-pause / next show above the cliamp player, under their own separator. When the tab stops or closes, the section disappears. Brave, Chrome, Chromium, Firefox, Vivaldi, Edge, Zen and other browsers are recognised, and each playing browser gets its own block. A browser reports only the tab that last played, so if two tabs play at once you control the more recent one.
-- **Track**: title, artist, album, and a progress bar; click the bar to seek.
+- **Track**: title, artist, album, and a progress bar; click the bar to seek. Under the title a playful sound verb, the way Claude Code shows one while it works: *Grooving…*, *Oscillating…*, *Nyquisting…* while it plays, *Fermata-ing…*, *Letting it ring…* while paused. Each new track rolls a new pair; pausing and resuming keeps it.
+- **Search**: press **/** or click the search bar to search the current source (see [Search](#search)).
 - **Controls**: shuffle, previous, play / pause, stop, next, repeat (off → all → one).
 - **Source**: one chip per cliamp provider (cliamp radio, Radio, Local, Podcasts, and Spotify, Navidrome, Jellyfin… once they are set up in `cliamp setup`). The highlighted chip is the source feeding the queue now. Click a chip to unfold its playlists, then click a playlist to load it into the queue. The queue list below refreshes from cliamp on its own, also when you switch source inside cliamp itself.
 - **Queue**: folded by default. Click the header to unfold it, then click a track to play it.
@@ -78,6 +79,18 @@ omarchy-shell player toggle                 # also: next, prev, stop, shuffle, r
 ```
 
 To change a key, edit its `o.bind(...)` line. Run `omarchy menu keybindings --print` first to check the new key is free.
+
+## Search
+
+Press **/** in the open card (or click the search bar above the queue) to search the source that feeds the queue: Local, Radio or Podcasts through cliamp's own search. Songs already in the queue are listed first, marked *In queue*, since cliamp's local search can miss files added since it last indexed them. A source that cannot search, such as cliamp radio, searches its queue.
+
+| Key | Action |
+| --- | --- |
+| Type | Search as you type |
+| Up / Down (or Ctrl + P / N) | Move through the results |
+| Enter, or click | Play it (a result from the source is added to the queue and plays) |
+| Backspace, Ctrl + Backspace, Ctrl + U | Delete a character, a word, everything |
+| Esc | Clear the search, then leave it, then close the card |
 
 ## Settings
 

@@ -54,5 +54,9 @@
   "settings.browserVis": "Browser audio",
   "settings.browserVis.help": "Visualize a browser tab while it plays sound",
   "settings.vis.split": "Split",
-  "tooltip.startPlay": "Start cliamp and play"
+  "tooltip.startPlay": "Start cliamp and play",
+  "search.placeholder": "Search %1",
+  "search.queue": "the queue",
+  "search.none": "No matches",
+  "search.inQueue": "In queue"
 }

@@ -47,6 +47,29 @@ BarWidget {
   readonly property bool playing: connected && playerState === "playing"
   readonly property bool hasTrack: connected && title !== ""
 
+  // ---- sound verbs: a playful word under the track name, new each track --
+  readonly property var playVerbs: [
+    "Grooving", "Vibing", "Head-bobbing", "Jamming", "Riffing", "Shredding",
+    "Amplifying", "Reverberating", "Oscillating", "Modulating", "Resonating", "Harmonizing",
+    "Crossfading", "Beat-matching", "Remixing", "Scratching", "Looping", "Sampling",
+    "Pitch-bending", "Phase-shifting", "Bit-crushing", "Sine-waving", "Bass-boosting", "Dithering",
+    "Hertzing", "Decibelling", "Woofering", "Tweetering", "FFT-ing", "Nyquisting",
+    "Wobbling", "Vinyl-spinning", "Syncopating", "Panning"
+  ]
+  readonly property var pauseVerbs: [
+    "Resting", "Fermata-ing", "Holding the note", "Sustaining",
+    "Taking five", "Intermission-ing", "Breathing between bars", "Counting in",
+    "Waiting for the drop", "Letting it ring", "Decaying", "Reverb-tailing",
+    "Hushing", "Soundchecking", "Tuning up", "Dead-air-ing", "Buffering feelings"
+  ]
+  property int verbSeed: Math.floor(Math.random() * 1000003)
+  // A new track rolls new words; pausing and resuming keeps the pair.
+  onTitleChanged: verbSeed = Math.floor(Math.random() * 1000003)
+  readonly property string soundVerb: !hasTrack ? ""
+    : playerState === "playing" ? playVerbs[verbSeed % playVerbs.length] + "…"
+    : playerState === "paused" ? pauseVerbs[verbSeed % pauseVerbs.length] + "…"
+    : ""
+
   // ---- visualizer ------------------------------------------------------
   // ---- options ---------------------------------------------------------
   // Every option lives in this widget's shell.json entry (`omarchy bar set
@@ -383,6 +406,168 @@ BarWidget {
     return key === "local" || key === "cliamp" || key === "radio" || key === "podcast"
   }
 
+  // ---- search ----------------------------------------------------------
+  // "/" in the open card starts a search of the source that feeds the queue
+  // (cliamp's provider.search). A source that cannot search, such as cliamp
+  // radio, is searched by filtering its queue instead. The card never takes
+  // the keyboard itself: the Esc layer below does, and types into this.
+  property bool searchActive: false
+  property string searchQuery: ""
+  property var searchResults: []
+  property bool searching: false
+  property string searchedFor: ""
+  property int searchCursor: 0
+  readonly property string searchProvider: {
+    for (var i = 0; i < providers.length; i++)
+      if (providers[i].key === activeSource && providers[i].search) return activeSource
+    return ""
+  }
+  readonly property string searchScope: searchProvider !== "" ? providerName(searchProvider) : strings.t("search.queue")
+  function startSearch() {
+    if (!connected || settingsOpen) return
+    searchActive = true
+    refreshQueue()
+  }
+  function endSearch() {
+    searchActive = false
+    searchQuery = ""
+  }
+  function typeSearch(text) {
+    if (searchQuery.length + text.length <= 120) searchQuery += text
+  }
+  onSearchQueryChanged: {
+    searchCursor = 0
+    if (searchQuery.trim() === "") { searchDebounce.stop(); queueMatches = []; sourceMatches = []; searchResults = []; searching = false }
+    else { searching = searchProvider !== ""; searchDebounce.restart() }
+  }
+  onSearchProviderChanged: if (searchQuery.trim() !== "") searchDebounce.restart()
+  onQueueItemsChanged: if (searchActive && searchQuery.trim() !== "") showQueueMatches()
+  Timer { id: searchDebounce; interval: 280; onTriggered: root.runSearch() }
+  // Matches in the queue come first: they are what the source has loaded,
+  // and a source's own search can miss them (cliamp's local index lags new
+  // files). The source's results follow, without the ones already listed.
+  property var queueMatches: []
+  property var sourceMatches: []
+  function matchQueue(q) {
+    var words = q.toLowerCase().split(/\s+/), out = []
+    for (var i = 0; i < queueItems.length && out.length < 50; i++) {
+      var it = queueItems[i]
+      var hay = (it.title + " " + it.artist + " " + it.path).toLowerCase(), ok = true
+      for (var w = 0; w < words.length; w++) if (words[w] !== "" && hay.indexOf(words[w]) === -1) { ok = false; break }
+      if (ok) out.push({ queueIndex: it.index, title: it.title, sub: it.artist, path: it.path, inQueue: true })
+    }
+    return out
+  }
+  function mergeResults() {
+    var seen = {}, out = queueMatches.slice()
+    for (var i = 0; i < out.length; i++) if (out[i].path) seen[out[i].path] = true
+    for (var j = 0; j < sourceMatches.length; j++) if (!seen[sourceMatches[j].track.path]) out.push(sourceMatches[j])
+    searchResults = out
+  }
+  function showQueueMatches() {
+    var q = searchQuery.trim()
+    queueMatches = q === "" ? [] : matchQueue(q)
+    mergeResults()
+  }
+  function runSearch() {
+    var q = searchQuery.trim()
+    if (q === "") return
+    sourceMatches = []
+    showQueueMatches()
+    if (searchProvider === "") { searching = false; return }
+    searchedFor = q
+    searchProc.command = ["cliamp", "remote", "call", "provider.search", "--params",
+      JSON.stringify({ provider: searchProvider, query: q, limit: 30 })]
+    if (searchProc.running) searchPending = true
+    else searchProc.running = true
+  }
+  property bool searchPending: false
+  function playResult(r) {
+    if (!r) return
+    if (r.queueIndex !== undefined)
+      Quickshell.execDetached(["cliamp", "remote", "call", "queue.play", "index=" + r.queueIndex])
+    else
+      Quickshell.execDetached(["cliamp", "remote", "call", "queue.add", "--params",
+        JSON.stringify({ tracks: [r.track], play: true })])
+    endSearch()
+  }
+  // Keys while the card is open (from the Esc layer). Returns true if used.
+  function searchKey(event) {
+    if (!searchActive) {
+      if ((event.text === "/" || event.key === Qt.Key_Slash) && connected && !settingsOpen) { startSearch(); return true }
+      return false
+    }
+    var ctrl = (event.modifiers & Qt.ControlModifier) !== 0
+    if (event.key === Qt.Key_Escape) {
+      if (searchQuery !== "") searchQuery = ""
+      else endSearch()
+      return true
+    }
+    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+      playResult(searchResults[searchCursor])
+      return true
+    }
+    if (event.key === Qt.Key_Down || (ctrl && event.key === Qt.Key_N)) {
+      searchCursor = Math.min(searchResults.length - 1, searchCursor + 1); return true
+    }
+    if (event.key === Qt.Key_Up || (ctrl && event.key === Qt.Key_P)) {
+      searchCursor = Math.max(0, searchCursor - 1); return true
+    }
+    if (event.key === Qt.Key_Backspace) {
+      if (ctrl) { var w = searchQuery.replace(/\s+$/, ""); searchQuery = w.slice(0, w.search(/\S+$/) >= 0 ? w.search(/\S+$/) : 0) }
+      else searchQuery = searchQuery.slice(0, -1)
+      return true
+    }
+    if (ctrl && event.key === Qt.Key_U) { searchQuery = ""; return true }
+    if (!ctrl && (event.modifiers & Qt.AltModifier) === 0 && event.text.length > 0 && !/[\u0000-\u001f\u007f]/.test(event.text)) {
+      typeSearch(event.text)
+      return true
+    }
+    return false
+  }
+
+  Process {
+    id: searchProc
+    stdout: StdioCollector {
+      onStreamFinished: {
+        var raw = text
+        if (raw.length > 1048576) return
+        var data
+        try { data = JSON.parse(raw) } catch (e) { return }
+        // A reply to an older query: the newer one is on its way.
+        if (root.searchedFor !== root.searchQuery.trim()) return
+        var items = data && Array.isArray(data.items) ? data.items : []
+        var out = []
+        for (var i = 0; i < items.length && i < 30; i++) {
+          var it = items[i] || {}
+          var path = typeof it.path === "string" ? it.path : ""
+          if (path === "" || path.length > 4096) continue
+          var track = { path: path }
+          if (typeof it.title === "string") track.title = it.title.slice(0, 300)
+          if (typeof it.artist === "string") track.artist = it.artist.slice(0, 200)
+          if (typeof it.album === "string") track.album = it.album.slice(0, 200)
+          if (typeof it.duration === "number") track.duration = it.duration
+          if (it.stream === true) track.stream = true
+          if (it.live === true) track.live = true
+          var sub = [root.clean(it.artist, 120), root.clean(it.album, 120)].filter(function(x) { return x !== "" }).join("  ·  ")
+          if (sub === "" && typeof it.genre === "string") sub = root.clean(it.genre, 120)
+          out.push({
+            title: root.clean(it.title || path, 200),
+            sub: sub,
+            time: typeof it.duration === "number" && it.duration > 0 ? root.clock(it.duration) : "",
+            track: track
+          })
+        }
+        root.sourceMatches = out
+        root.mergeResults()
+      }
+    }
+    onExited: {
+      if (root.searchPending) { root.searchPending = false; running = true; return }
+      root.searching = false
+    }
+  }
+
   function refreshQueue() {
     if (queueProc.running) queuePending = true
     else queueProc.running = true
@@ -693,7 +878,8 @@ BarWidget {
           out.push({
             index: Math.round(root.num(it.index, i)),
             title: root.clean(it.title || it.path, 200),
-            artist: root.clean(it.artist, 120)
+            artist: root.clean(it.artist, 120),
+            path: typeof it.path === "string" ? it.path.slice(0, 4096) : ""
           })
         }
         root.queueItems = out
@@ -717,7 +903,7 @@ BarWidget {
           var it = items[i] || {}
           var key = root.clean(it.key, 64)
           if (key === "") continue
-          out.push({ key: key, name: root.clean(it.name || key, 40) })
+          out.push({ key: key, name: root.clean(it.name || key, 40), search: it.search === true })
         }
         root.providers = out
       }
@@ -776,6 +962,7 @@ BarWidget {
     } else {
       browseProvider = ""
       settingsOpen = false
+      endSearch()
     }
   }
   onQueueOpenChanged: if (queueOpen && popupOpen) refreshQueue()
@@ -1353,7 +1540,10 @@ BarWidget {
       id: escCatcher
       anchors.fill: parent
       focus: true
-      Keys.onEscapePressed: function(event) { event.accepted = true; root.close() }
+      Keys.onPressed: function(event) {
+        if (root.searchKey(event)) { event.accepted = true; return }
+        if (event.key === Qt.Key_Escape) { event.accepted = true; root.close() }
+      }
     }
     onVisibleChanged: if (visible) escCatcher.forceActiveFocus()
   }
@@ -1477,7 +1667,7 @@ BarWidget {
             onClicked: root.settingsOpen = !root.settingsOpen
           }
           Button {
-            iconText: "\u{F0425}"
+            iconText: "\u{F011}"
             tooltipText: strings.t(root.connected ? "tooltip.quit" : "tooltip.start")
             foreground: Commons.Color.popups.text
             accent: root.accent1
@@ -1748,6 +1938,17 @@ BarWidget {
           pixelSize: Style.font.subtitle
           bold: true
           active: popup.visible
+        }
+        Text {
+          textFormat: Text.PlainText
+          width: parent.width
+          elide: Text.ElideRight
+          visible: root.soundVerb !== ""
+          text: root.soundVerb
+          color: root.playing ? root.accent1 : Qt.darker(Commons.Color.popups.text, 1.5)
+          font.family: Style.font.family
+          font.pixelSize: Style.font.caption
+          font.italic: true
         }
         Text {
           textFormat: Text.PlainText
@@ -2034,8 +2235,181 @@ BarWidget {
       }
 
       PanelSeparator {
-        visible: root.connected && root.queueLength > 0 && sourceSection.visible
+        visible: root.connected && sourceSection.visible
         foreground: Commons.Color.popups.text
+      }
+
+      // Search: "/" (or a click) starts it; results play on click or Enter.
+      BorderSurface {
+        id: searchBar
+        visible: root.connected
+        width: parent.width
+        height: Style.space(32)
+        radius: Style.cornerRadius
+        color: root.searchActive ? Style.normalFillFor(Commons.Color.popups.text, root.accent1) : "transparent"
+        borderSpec: Border.controlSpec(root.searchActive ? "focus" : (searchMouse.containsMouse ? "hover-cursor" : "normal"),
+                                       Commons.Color.popups.text, root.accent1)
+
+        Text {
+          id: searchIcon
+          anchors.left: parent.left
+          anchors.leftMargin: Style.space(10)
+          anchors.verticalCenter: parent.verticalCenter
+          textFormat: Text.PlainText
+          text: "\u{F0349}"
+          color: root.searchActive ? root.accent1 : Qt.darker(Commons.Color.popups.text, 1.5)
+          font.family: Style.font.family
+          font.pixelSize: Style.font.body
+        }
+        Item {
+          id: searchTextBox
+          anchors.left: searchIcon.right
+          anchors.leftMargin: Style.space(8)
+          anchors.right: searchKeyHint.left
+          anchors.rightMargin: Style.space(8)
+          anchors.verticalCenter: parent.verticalCenter
+          height: searchText.implicitHeight
+          clip: true
+          Text {
+            id: searchText
+            // Keep the end in view while typing a long query.
+            x: Math.min(0, searchTextBox.width - implicitWidth - searchCaret.width - 1)
+            textFormat: Text.PlainText
+            text: root.searchQuery !== "" ? root.searchQuery
+              : strings.t("search.placeholder").arg(root.searchScope)
+            color: root.searchQuery !== "" ? Commons.Color.popups.text : Qt.darker(Commons.Color.popups.text, 1.6)
+            font.family: Style.font.family
+            font.pixelSize: Style.font.bodySmall
+          }
+          Rectangle {
+            id: searchCaret
+            visible: root.searchActive
+            x: root.searchQuery !== "" ? searchText.x + searchText.implicitWidth + 1 : 0
+            anchors.verticalCenter: parent.verticalCenter
+            width: Math.max(1, Style.space(1.5))
+            height: searchText.implicitHeight
+            color: root.accent1
+            SequentialAnimation on opacity {
+              running: root.searchActive && root.popupOpen
+              loops: Animation.Infinite
+              PropertyAction { value: 1 }
+              PauseAnimation { duration: 530 }
+              PropertyAction { value: 0 }
+              PauseAnimation { duration: 530 }
+              onRunningChanged: if (!running) searchCaret.opacity = 1
+            }
+          }
+        }
+        // Right end: the "/" key while idle; while searching, a spinner
+        // glyph while waiting, else a clear button.
+        Text {
+          id: searchKeyHint
+          anchors.right: parent.right
+          anchors.rightMargin: Style.space(10)
+          anchors.verticalCenter: parent.verticalCenter
+          textFormat: Text.PlainText
+          text: !root.searchActive ? "/" : root.searching ? "\u{F0453}" : "\u{F0156}"
+          color: Qt.darker(Commons.Color.popups.text, 1.5)
+          font.family: Style.font.family
+          font.pixelSize: Style.font.bodySmall
+          font.bold: !root.searchActive
+          MouseArea {
+            anchors.fill: parent
+            anchors.margins: -Style.space(6)
+            enabled: root.searchActive && !root.searching
+            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+            onClicked: root.endSearch()
+          }
+        }
+        MouseArea {
+          id: searchMouse
+          anchors.fill: parent
+          anchors.rightMargin: Style.space(28)
+          hoverEnabled: true
+          cursorShape: Qt.IBeamCursor
+          onClicked: root.startSearch()
+        }
+      }
+
+      Text {
+        visible: root.searchActive && root.searchQuery.trim() !== "" && !root.searching && root.searchResults.length === 0
+        width: parent.width
+        textFormat: Text.PlainText
+        text: strings.t("search.none")
+        color: Qt.darker(Commons.Color.popups.text, 1.5)
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+      }
+
+      ListView {
+        id: resultList
+        visible: root.searchActive && root.searchResults.length > 0
+        width: parent.width
+        readonly property real rowH: Style.space(38)
+        height: visible ? Math.min(7, count) * rowH : 0
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        model: root.searchResults
+        currentIndex: root.searchCursor
+        onCurrentIndexChanged: if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain)
+
+        delegate: BorderSurface {
+          id: rrow
+          required property var modelData
+          required property int index
+          readonly property bool hot: index === root.searchCursor
+          width: resultList.width
+          height: resultList.rowH
+          radius: Style.cornerRadius
+          color: hot ? Style.selectedFillFor(Commons.Color.popups.text, root.accent1) : "transparent"
+          borderSpec: hot ? Border.controlSpec("normal", Commons.Color.popups.text, root.accent1) : Border.none()
+
+          Text {
+            id: rtime
+            anchors.right: parent.right
+            anchors.rightMargin: Style.space(8)
+            anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
+            text: rrow.modelData.inQueue ? strings.t("search.inQueue") : (rrow.modelData.time || "")
+            color: Qt.darker(Commons.Color.popups.text, 1.6)
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+          }
+          Column {
+            anchors.left: parent.left
+            anchors.leftMargin: Style.space(10)
+            anchors.right: rtime.left
+            anchors.rightMargin: Style.space(8)
+            anchors.verticalCenter: parent.verticalCenter
+            Text {
+              width: parent.width
+              elide: Text.ElideRight
+              textFormat: Text.PlainText
+              text: rrow.modelData.title
+              color: Commons.Color.popups.text
+              font.family: Style.font.family
+              font.pixelSize: Style.font.bodySmall
+              font.bold: rrow.hot
+            }
+            Text {
+              width: parent.width
+              elide: Text.ElideRight
+              visible: text !== ""
+              textFormat: Text.PlainText
+              text: rrow.modelData.sub || ""
+              color: Qt.darker(Commons.Color.popups.text, 1.5)
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+            }
+          }
+          MouseArea {
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onEntered: root.searchCursor = rrow.index
+            onClicked: root.playResult(rrow.modelData)
+          }
+        }
       }
 
       // Queue header: unfolds the list only when asked.
@@ -2084,7 +2458,7 @@ BarWidget {
 
       ListView {
         id: queueList
-        visible: root.connected && root.queueOpen && root.queueLength > 0
+        visible: root.connected && root.queueOpen && root.queueLength > 0 && !resultList.visible
         width: parent.width
         readonly property real rowH: Style.space(38)
         height: visible ? Math.min(8, Math.max(1, count)) * rowH : 0
