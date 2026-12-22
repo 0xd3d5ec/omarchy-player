@@ -1103,6 +1103,20 @@ BarWidget {
   // WidgetButton, the widget offers triggerPress() and heldButtons: the bar
   // then sets heldButtons while the button is down and calls triggerPress()
   // on the click. Which part was pressed follows the pointer.
+  // A system panel that is open covers the bar with its own click catcher
+  // and hands a bar click on only to the bar's registered click targets, so
+  // the widget registers itself as WidgetButton does; otherwise a click here
+  // would only close that panel instead of switching to the card.
+  property var registeredBar: null
+  function syncClickRegistration() {
+    if (registeredBar && registeredBar.unregisterClickTarget) registeredBar.unregisterClickTarget(root)
+    registeredBar = root.bar
+    if (registeredBar && registeredBar.registerClickTarget) registeredBar.registerClickTarget(root)
+  }
+  onBarChanged: syncClickRegistration()
+  Component.onCompleted: syncClickRegistration()
+  Component.onDestruction: if (registeredBar && registeredBar.unregisterClickTarget) registeredBar.unregisterClickTarget(root)
+
   property int heldButtons: Qt.NoButton
   readonly property bool overName: nameArea.containsMouse
   function triggerPress(button) {

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "mavrick.cliamp",
   "name": "Player",
-  "version": "1.4.2",
+  "version": "1.4.3",
   "author": "mavrick",
   "description": "Cliamp player in the bar: visualizer, transport controls, source picker and queue",
   "kinds": [
