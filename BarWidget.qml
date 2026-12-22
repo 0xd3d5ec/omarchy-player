@@ -1095,6 +1095,32 @@ BarWidget {
     skipRest.restart()
   }
 
+  // Held down, the visualizer gives a little, as the bar's own buttons do
+  // (WidgetButton's 0.9 press scale and easing); the hit area holds still.
+  //
+  // The bar lays its own mouse area over every widget (to drag them about)
+  // and takes left presses, so the widget's mouse areas never see one. Like
+  // WidgetButton, the widget offers triggerPress() and heldButtons: the bar
+  // then sets heldButtons while the button is down and calls triggerPress()
+  // on the click. Which part was pressed follows the pointer.
+  property int heldButtons: Qt.NoButton
+  readonly property bool overName: nameArea.containsMouse
+  function triggerPress(button) {
+    if (overName) {
+      if (button === Qt.RightButton) popupOpen = !popupOpen
+      else control("toggle")
+    } else {
+      if (button === Qt.MiddleButton) control("toggle")
+      else popupOpen = !popupOpen
+    }
+  }
+  readonly property bool visHeld: visArea.pressed || (heldButtons !== Qt.NoButton && !overName)
+  readonly property bool nameHeld: nameArea.pressed || (heldButtons !== Qt.NoButton && overName)
+  property real pressScale: visHeld ? 0.9 : 1
+  Behavior on pressScale {
+    NumberAnimation { duration: Style.duration(160); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
+  }
+
   implicitWidth: row.implicitWidth + Style.space(8)
   implicitHeight: barSize
 
@@ -1149,6 +1175,7 @@ BarWidget {
 
       Item {
         id: barsRow
+        scale: root.pressScale
         // Always drawn on a horizontal bar: stopped, between sources or with
         // cliamp closed, the deck rests dim instead of being swapped out.
         visible: !root.vertical && !vis.single
@@ -1233,6 +1260,7 @@ BarWidget {
       // the glow fades out, below it a faint haze. The outline lights at a peak.
       Item {
         id: solo
+        scale: root.pressScale
         visible: !root.vertical && vis.single
         x: Math.round((vis.width - width) / 2)
         y: Math.round((vis.height - height) / 2)
@@ -1410,6 +1438,7 @@ BarWidget {
 
       Text {
         id: idleGlyph
+        scale: root.pressScale
         visible: root.vertical
         anchors.centerIn: parent
         textFormat: Text.PlainText
@@ -1421,6 +1450,7 @@ BarWidget {
       }
 
       MouseArea {
+        id: visArea
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
@@ -1481,9 +1511,9 @@ BarWidget {
         // Scrolls only while it is open, something plays and the bar shows.
         active: root.nameOut && root.targetPlaying && root.onScreen && !root.popupOpen
         opacity: root.targetPlaying ? 1 : 0.55
-        scale: nameArea.pressed ? 0.95 : 1
+        scale: root.nameHeld ? 0.9 : 1
         Behavior on opacity { NumberAnimation { duration: Style.duration(160); easing.type: Easing.OutCubic } }
-        Behavior on scale { NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic } }
+        Behavior on scale { NumberAnimation { duration: Style.duration(160); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut } }
       }
 
       MouseArea {
@@ -1565,7 +1595,7 @@ BarWidget {
     owner: root
     open: root.popupOpen
     triggerMode: "manual"   // outside clicks: see the HyprlandFocusGrab above
-    contentWidth: popup.fittedContentWidth(Style.space(340))
+    contentWidth: popup.fittedContentWidth(Style.space(380))
     contentHeight: popup.fittedContentHeight(column.implicitHeight)
 
 
