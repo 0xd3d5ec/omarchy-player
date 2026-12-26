@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""Stream visualizer bands for a browser's audio, as NDJSON.
+"""Stream visualizer bands for one app's audio (a browser, a video player), as NDJSON.
 
 Prints one line per frame in the same shape as `cliamp visstream`:
     {"bands":[0.12, 0.5, ...]}
 
-It records only the browser's own PipeWire playback stream (found by name
+It records only the app's own PipeWire playback stream (found by name
 with pw-dump), not the whole system mix, and turns it into log-spaced
 frequency bands with an FFT. Run by the Player bar widget while the bar
-follows a browser; it exits when stdout closes.
+follows an app other than cliamp; it exits when stdout closes.
 
-usage: browser-vis.py --match brave [--bands 10] [--fps 30]
+--match takes one name or several, comma-separated, most specific first;
+the first that names a playing stream wins.
+
+usage: browser-vis.py --match omaview,media [--bands 10] [--fps 30]
 """
 
 import argparse
@@ -29,30 +32,35 @@ LOW_HZ, HIGH_HZ = 50.0, 12000.0
 RESCAN_S = 2.0
 
 
-def find_stream(token):
-    """Object serial of the running playback stream whose app matches token."""
+def find_stream(tokens):
+    """Object serial of the playback stream whose app matches a token.
+
+    Tokens are tried in order; a running stream beats an idle one."""
     try:
         out = subprocess.run(["pw-dump"], capture_output=True, timeout=5, check=False).stdout
         nodes = json.loads(out or b"[]")
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
-    best = None
+    streams = []
     for n in nodes if isinstance(nodes, list) else []:
         info = n.get("info") or {}
         props = info.get("props") or {}
         if props.get("media.class") != "Stream/Output/Audio":
             continue
-        names = " ".join(str(props.get(k, "")) for k in (
-            "application.name", "application.process.binary", "node.name", "application.id"))
-        if token not in names.lower():
-            continue
         serial = props.get("object.serial")
         if not isinstance(serial, int):
             continue
-        if info.get("state") == "running":
-            return serial
-        best = best or serial
-    return best
+        names = " ".join(str(props.get(k, "")) for k in (
+            "application.name", "application.process.binary", "node.name", "application.id")).lower()
+        streams.append((names, info.get("state") == "running", serial))
+    idle = None
+    for token in tokens:
+        for names, running, serial in streams:
+            if token in names:
+                if running:
+                    return serial
+                idle = idle or serial
+    return idle
 
 
 def die_with_parent():
@@ -81,8 +89,8 @@ def main():
     ap.add_argument("--fps", type=int, default=30)
     a = ap.parse_args()
 
-    token = a.match.lower()
-    if not re.fullmatch(r"[a-z0-9._-]{1,40}", token):
+    token = [t for t in a.match.lower().split(",") if t][:4]
+    if not token or not all(re.fullmatch(r"[a-z0-9._-]{1,40}", t) for t in token):
         sys.exit("bad --match")
     count = max(4, min(24, a.bands))
     fps = max(5, min(60, a.fps))
@@ -130,7 +138,7 @@ def main():
                 now = time.monotonic()
                 if now - last_check > RESCAN_S:
                     last_check = now
-                    # Follow the browser if it moved playback to a new stream.
+                    # Follow the app if it moved playback to a new stream.
                     if find_stream(token) != serial:
                         break
         except (BrokenPipeError, KeyboardInterrupt, SystemExit):

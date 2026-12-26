@@ -2,10 +2,10 @@
 
 ![Player in action: the slice visualizer reacting to the music, the song name opening on hover, and the card with controls, sources and queue](assets/demo.gif)
 
-An [Omarchy](https://omarchy.org/) shell plugin for the [cliamp](https://github.com/bjarneo/cliamp) music player, and for media playing in your browser.
+An [Omarchy](https://omarchy.org/) shell plugin for the [cliamp](https://github.com/bjarneo/cliamp) music player, and for media playing in other apps: browser tabs, and video or music players such as Omaview, mpv or VLC.
 
 - **Bar**: a deck of slanted, slice-shaped visualizer bars that glow with the music. Hover it and the name of what is playing slides open beside it.
-- **Card**: the track, transport controls, a source picker (cliamp providers and their playlists) and the queue, plus a section for whatever a browser tab is playing (YouTube and the like).
+- **Card**: the track, transport controls, a source picker (cliamp providers and their playlists) and the queue, plus a section for whatever another app is playing (a YouTube tab, a video in Omaview, and the like).
 - cliamp plays in the background with no window, and opening cliamp shows that same player (same queue, same song), never a second one.
 
 Plugin id: `mavrick.cliamp`.
@@ -14,7 +14,7 @@ Plugin id: `mavrick.cliamp`.
 
 - Omarchy (the Quickshell-based Omarchy shell).
 - [cliamp](https://github.com/bjarneo/cliamp) v3 or newer, on your `PATH`.
-- For the browser visualizer: `python3` with `numpy`, and PipeWire's `pw-dump` and `pw-record` (installed with PipeWire on Omarchy).
+- For visualizing other apps: `python3` with `numpy`, and PipeWire's `pw-dump` and `pw-record` (installed with PipeWire on Omarchy).
 
 ## Install
 
@@ -36,16 +36,16 @@ For the keyboard shortcuts, append [`extras/hypr-bindings.lua`](extras/hypr-bind
 | Middle click on the visualizer | Play / pause |
 | Scroll on the visualizer | Volume up / down by 1 dB |
 | Scroll on the name | Skip: down = next track, up = previous |
-| Hover over the visualizer | The name of what plays now (cliamp or the browser) slides open beside it, and closes again shortly after you leave. Click the name to pause / resume, right click for the card. Dimmed while paused; a long name rotates fully round, rests at its start, then rotates again |
+| Hover over the visualizer | The name of what plays now (cliamp or the other app) slides open beside it, and closes again shortly after you leave. Click the name to pause / resume, right click for the card. Dimmed while paused; a long name rotates fully round, rests at its start, then rotates again |
 | Click while cliamp is not running | Opens the card with the controls; **play** starts cliamp in its hidden session and plays, the **power** button starts it without playing |
 
-The visualizer is always shown. Its slices move while cliamp or the browser the bar follows is playing, and it only does work while the bar is visible.
+The visualizer is always shown. Its slices move while cliamp or the other app the bar follows is playing, and it only does work while the bar is visible.
 
 ## Card
 
 Close it with **Esc**, by clicking anywhere outside it, or with `Super + Alt + M`. While the card is open it holds the keyboard (so Esc reaches it): typing goes nowhere until it closes, but your Super shortcuts still work.
 
-- **Browser** (top, only when needed): while a browser tab plays or pauses media (YouTube, Spotify Web, SoundCloud, any site), its title, channel or artist, thumbnail, progress (click to seek where the site allows) and previous / play-pause / next show above the cliamp player, under their own separator. When the tab stops or closes, the section disappears. Brave, Chrome, Chromium, Firefox, Vivaldi, Edge, Zen and other browsers are recognised, and each playing browser gets its own block. A browser reports only the tab that last played, so if two tabs play at once you control the more recent one.
+- **Other players** (top, only when needed): while another app plays or pauses media, its title, artist or channel, artwork, progress (click to seek where the app allows) and previous / play-pause / next show above the cliamp player, under their own separator. When it stops or closes, the section disappears. Any app that publishes standard media controls (MPRIS) is recognised: browsers (YouTube, Spotify Web, SoundCloud, any site), Omaview, mpv (with mpv-mpris), VLC, Spotify and so on, and each one gets its own block. A browser reports only the tab that last played, so if two tabs play at once you control the more recent one.
 - **Track**: title, artist, album, and a progress bar; click the bar to seek. Under the title a playful sound verb, the way Claude Code shows one while it works, in the small capitals of the Audio card's volume mood: GROOVING…, OSCILLATING…, NYQUISTING… while it plays, FERMATA-ING…, LETTING IT RING… while paused. Each new track rolls a new pair; pausing and resuming keeps it.
 - **Search**: press **/** or click the search bar to search the current source (see [Search](#search)).
 - **Controls**: shuffle, previous, play / pause, stop, next, repeat (off → all → one).
@@ -67,7 +67,7 @@ Not set up by the plugin itself: append [`extras/hypr-bindings.lua`](extras/hypr
 | `Super + Alt + O` | Cycle repeat mode |
 | `Super + Shift + Alt + M` | Open cliamp's window on the background player (replaces Omarchy's Music TUI key, which would start a second cliamp) |
 
-**Which player they control:** the bar and the Play / Next / Previous / Stop shortcuts follow what is playing. While a browser tab plays and cliamp does not, they control the browser. If you pause the browser from the bar, the next press resumes it. As soon as cliamp plays, or the browser drops the media, they go back to cliamp. Shuffle and repeat are always cliamp. The visualizer follows the same player as the buttons: while the bar follows a browser that is playing, it shows that browser's own sound (only its audio stream, not the whole system mix).
+**Which player they control:** the bar and the Play / Next / Previous / Stop shortcuts follow what is playing. While another app plays and cliamp does not, they control that app. If you pause it from the bar, the next press resumes it. As soon as cliamp plays, or the app drops the media, they go back to cliamp. Shuffle and repeat are always cliamp. The visualizer follows the same player as the buttons: while the bar follows another app that is playing, it shows that app's own sound (only its audio stream, not the whole system mix).
 
 The hardware media keys (Play, Next, Prev) are separate: they use Omarchy's own MPRIS bindings, which pick their own active player.
 
@@ -105,7 +105,7 @@ Every option is a per-widget setting in `~/.config/omarchy/shell.json`, so `omar
 | `trackName` | `"hover"` | `"hover"`, `"always"`, `"hidden"` | The name slides open on hover, is always shown, or is never shown (only the visualizer) |
 | `titleWidth` | `130` | 60–600 | Fixed width of the name slot; longer names rotate inside it, through slanted, slice-shaped edges |
 | `fps` | `30` | 5–60 | Visualizer frame rate (lower uses less CPU) |
-| `browserVisualizer` | `true` | `true`, `false` | Visualize a browser tab's audio while it plays |
+| `browserVisualizer` | `true` | `true`, `false` | Visualize another app's audio (a browser tab, a video player) while it plays |
 
 ```bash
 omarchy bar set mavrick.cliamp visualizer '"single"' --json
@@ -118,7 +118,7 @@ The slice shape is set in `BarWidget.qml` (visualizer section): `sliceH` is the 
 ## Notes
 
 - **Background player:** the widget runs cliamp's own terminal UI in a hidden tmux session (`cliamp-session` in this folder, on its own tmux server `-L cliamp`, settings in `tmux-cliamp.conf`). Play / pause (click the name or Super + Alt + P) starts it when no cliamp is running. **Super + Shift + Alt + M** opens a window attached to that same player; closing the window only hides it again and the music keeps playing. Press `q` in cliamp, or run `omarchy-shell player quit` / `cliamp quit`, to quit it. `omarchy-shell player open` opens the window too.
-- The browser visualizer runs `browser-vis.py` (in this folder): it finds the browser's PipeWire playback stream with `pw-dump`, records just that stream with `pw-record`, and turns it into bands with numpy. It runs only while a browser is what the bar follows and is playing, and stops with the widget.
+- The visualizer for other apps runs `browser-vis.py` (in this folder): it finds the app's PipeWire playback stream with `pw-dump`, records just that stream with `pw-record`, and turns it into bands with numpy. It runs only while another app is what the bar follows and is playing, and stops with the widget.
 - **One cliamp at a time.** cliamp's terminal UI cannot attach to a separate background cliamp, and only the first cliamp started gets the remote control the bar uses. So the widget never starts a player while another cliamp runs. A cliamp started some other way (plain `cliamp` in a terminal) is its own player: if the bar cannot reach it, the card says so. Quit it and open cliamp with Super + Shift + Alt + M instead.
 - **Local files:** under Source → Local, the first entry is your Music folder (`$XDG_MUSIC_DIR`, else `~/Music`): it replaces the queue with every file in it and plays. Your saved local playlists follow.
 - Saving a file in this folder reloads the widget. If a change does not appear, run `omarchy restart shell`.

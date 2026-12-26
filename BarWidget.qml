@@ -119,14 +119,21 @@ BarWidget {
   readonly property bool visFromBrowser: browserVis && browserTarget !== null && browserTarget.isPlaying && browserToken !== ""
   readonly property bool visPlaying: playing || visFromBrowser
   readonly property bool visualizing: visPlaying && onScreen && !bar.vertical
-  // A plain lowercase word naming the browser ("brave", "firefox"), matched
-  // against PipeWire stream names. Never anything shell-like.
+  // Plain lowercase words naming the app, matched against PipeWire stream
+  // names, most specific first: the MPRIS bus name ("omaview", "brave"),
+  // then its desktop entry and the first word of its name. Never anything
+  // shell-like; joined with commas for browser-vis.py.
   readonly property string browserToken: {
     var p = browserTarget
     if (!p) return ""
-    var src = String(p.identity || p.desktopEntry || "").toLowerCase()
-    var m = src.match(/[a-z0-9]+/)
-    return m && m[0].length <= 40 ? m[0] : ""
+    var bus = String(p.dbusName || "").toLowerCase().replace(/^org\.mpris\.mediaplayer2\./, "")
+    var out = []
+    var srcs = [bus, String(p.desktopEntry || "").toLowerCase(), String(p.identity || "").toLowerCase()]
+    for (var i = 0; i < srcs.length; i++) {
+      var m = srcs[i].match(/[a-z0-9]+/)
+      if (m && m[0].length >= 3 && m[0].length <= 40 && out.indexOf(m[0]) === -1) out.push(m[0])
+    }
+    return out.slice(0, 3).join(",")
   }
   readonly property string browserVisScript: decodeURIComponent(String(Qt.resolvedUrl("browser-vis.py")).replace(/^file:\/\//, ""))
   readonly property var visCommand: visFromBrowser
@@ -967,19 +974,16 @@ BarWidget {
   }
   onQueueOpenChanged: if (queueOpen && popupOpen) refreshQueue()
 
-  // ---- browser media (MPRIS) ---------------------------------------------
-  // Browsers publish the tab that last played media as one MPRIS player per
-  // browser. Only players that have a track and are playing or paused count;
-  // a stopped or closed tab drops out and the card section disappears.
-  readonly property var browserNames: ["brave", "chrome", "chromium", "firefox", "vivaldi", "edge",
-    "opera", "zen", "librewolf", "floorp", "waterfox", "epiphany", "qutebrowser", "falkon", "helium"]
-
+  // ---- other players (MPRIS) ---------------------------------------------
+  // Any app that publishes MPRIS counts: browsers (one player per browser,
+  // for the tab that last played media), video and music players such as
+  // Omaview, mpv or VLC. cliamp is handled on its own, and playerctld only
+  // mirrors other players. Only players that have a track and are playing
+  // or paused count; a stopped or closed one drops out of the card.
   function isBrowser(p) {
     if (!p) return false
     var id = (String(p.dbusName || "") + " " + String(p.desktopEntry || "") + " " + String(p.identity || "")).toLowerCase()
-    if (id.indexOf("cliamp") !== -1 || id.indexOf("playerctld") !== -1) return false
-    for (var i = 0; i < browserNames.length; i++) if (id.indexOf(browserNames[i]) !== -1) return true
-    return false
+    return id.indexOf("cliamp") === -1 && id.indexOf("playerctld") === -1
   }
 
   readonly property var browserPlayers: {
